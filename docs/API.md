@@ -1175,33 +1175,63 @@ Returns the linked dashboard contract address, if configured.
 
 See [Pause & Circuit Breaker](#pause--circuit-breaker).
 
-### `get_completion_proof`
+### `extend_deadline`
 
 ```rust
-pub fn get_completion_proof(env: Env, invoice_id: u64) -> CompletionProof
+pub fn extend_deadline(env: Env, invoice_id: u64, new_deadline: u64, caller: Address)
 ```
 
-Generates a completion proof for a finalized (`Released` or `Refunded`) invoice.
+Extends the deadline of a `Pending`, non-disputed invoice while the contract is unpaused.
 
-- **Commitment hash (`v2`):** `SHA-256(0x02 || invoice_id (u64 BE) || funded (i128 BE) || status_byte (u8))` (26 bytes), preserving the full 128-bit `funded` value. Already-consumed legacy `v1` proofs used the unversioned 17-byte preimage `invoice_id (u64 BE) || (funded as u64).to_be_bytes() || status_byte (u8)`.
-- **Timestamp semantics:** `CompletionProof.timestamp` is sampled from `env.ledger().timestamp()` on every read (**observation time**, not the historical settlement timestamp) and is **not** covered by `hash`. Reading the same finalized invoice at two different ledger timestamps produces identical `id`, `status`, `funded`, and `hash` values while updating `timestamp`.
+- **Timestamp units:** `new_deadline` is in **Unix epoch seconds** (`u64`, compared against `env.ledger().timestamp()` and must be strictly greater than `invoice.deadline`).
+- **State guards:** requires the contract not to be paused, `invoice.status == InvoiceStatus::Pending`, `!invoice.disputed`, and `new_deadline > invoice.deadline`.
+- **Caller & cosigning requirements:**
+  - `caller.require_auth()` is always enforced.
+  - **When `invoice.creator_cosigner` is `Some(cosigner)`:** both `invoice.creator.require_auth()` and `cosigner.require_auth()` are required; neither co-creators nor delegates bypass cosigning.
+  - **When `invoice.creator_cosigner` is `None`:** `caller` must be the invoice `creator`, one of its `co_creators`, or the invoice-scoped delegate assigned via `delegate_invoice(invoice_id, delegate)`.
+- **Audit & events:** appends an `extend` audit entry for `caller` and emits the `deadline_extended` event.
 
-### `get_dispute` / `get_dispute_record`
+### `delegate_invoice` / `revoke_delegate` / `get_delegate`
 
 ```rust
-pub fn get_dispute(env: Env, invoice_id: u64) -> Option<DisputeRecord>
-pub fn get_dispute_record(env: Env, invoice_id: u64) -> Option<DisputeRecord>
+pub fn delegate_invoice(env: Env, invoice_id: u64, delegate: Address)
+pub fn revoke_delegate(env: Env, invoice_id: u64)
+pub fn get_delegate(env: Env, invoice_id: u64) -> Option<Address>
 ```
 
-Returns the dispute record for `invoice_id`, or `None` if no dispute exists. `get_dispute` is the preferred canonical entry point; `get_dispute_record` is a backwards-compatible alias sharing the exact same storage read path.
+Assigns, revokes, or inspects an invoice-scoped delegate authorized to call management entry points such as `extend_deadline` when no `creator_cosigner` is configured. Delegation is strictly scoped to `invoice_id` and does not grant authority over other invoices owned by the same creator.
 
-### `update_metadata_hash`
+### `set_overfunding_policy` / `get_overfunding_policy`
 
 ```rust
-pub fn update_metadata_hash(env: Env, invoice_id: u64, creator: Address, new_hash: BytesN<32>)
+pub fn set_overfunding_policy(env: Env, creator: Address, invoice_id: u64, policy: OverfundingPolicy)
+pub fn get_overfunding_policy(env: Env, invoice_id: u64) -> OverfundingPolicy
 ```
 
-Updates the off-chain metadata hash for an invoice (creator-only, contract unpaused). Metadata is strictly read-only once an invoice reaches any terminal status (`Released`, `Refunded`, `Cancelled`, `Expired`, `Finalised`, `Deleted`) or has been archived; attempts on finalized or archived invoices fail with `ContractError::InvalidStatus`.
+Configures or inspects how payments exceeding the remaining invoice target are handled:
+
+| Variant | Behavior on excess payment |
+|---|---|
+| `OverfundingPolicy::Cap` *(default)* | Preserves legacy behavior by delegating to the invoice's `OverflowBehavior` setting. |
+| `OverfundingPolicy::AcceptAll` | Accepts the full payment; `funded` may exceed the total and the surplus is distributed pro-rata to recipients at release time. |
+| `OverfundingPolicy::ReturnSurplus` | Credits only the remaining amount needed to reach the invoice total and immediately refunds the excess back to the payer. |
+
+- **When editable:** only callable by `invoice.creator` (with `creator.require_auth()`) while the contract is unpaused, `invoice.status == InvoiceStatus::Pending`, and `invoice.funded == 0`. Once any payment has been credited, changes are rejected.
+- **Pre-payment inspection:** call `get_overfunding_policy(invoice_id)` before constructing a payment transaction to determine whether excess amounts will be rejected, retained for pro-rata distribution, or returned immediately.
+
+### `get_cancellation_cooldown` / `get_creator_cooldown` / `get_creator_cooldown_status`
+
+```rust
+pub fn get_cancellation_cooldown(env: Env) -> u64
+pub fn get_creator_cooldown(env: Env, creator: Address) -> u64
+pub fn get_creator_cooldown_status(env: Env, creator: Address) -> CreatorCooldownStatus
+```
+
+Inspects cancellation cooldown rules and per-creator state in **ledger sequence units** (`u64`):
+
+- `get_cancellation_cooldown()` returns the globally configured duration applied after a creator cancels an invoice (`0` means cooldowns are disabled).
+- `get_creator_cooldown(creator)` returns the ledger sequence at which `creator`'s cooldown expires (`0` if never triggered).
+- `get_creator_cooldown_status(creator)` combines both values with `env.ledger().sequence()` into a `CreatorCooldownStatus { cooldown_ledgers, cooldown_until_ledger, current_ledger, is_active, remaining_ledgers }` preflight struct so clients can cleanly distinguish a non-zero global duration (`cooldown_ledgers > 0`) from an actually active creator block (`is_active == true`, i.e. `cooldown_until_ledger > 0 && current_ledger < cooldown_until_ledger`). Once `current_ledger >= cooldown_until_ledger`, `is_active` is `false` and `remaining_ledgers` is `0`.
 
 ---
 
