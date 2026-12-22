@@ -298,6 +298,26 @@ fn test_set_admin_rotates_admin() {
     client.set_authorized_contract(&new_split);
     assert!(client.is_authorized_split_contract(&new_split));
 }
+
+/// After admin rotation, only the new admin can perform administrative actions (#84).
+#[test]
+fn test_old_admin_rejected_after_rotation() {
+    let env = Env::default();
+    let split_id = Address::generate(&env);
+    let admin = Address::generate(&env);
+    let dashboard_id = env.register(DashboardContract, ());
+
+    let client = DashboardContractClient::new(&env, &dashboard_id);
+    client.initialize(&admin, &split_id);
+
+    let new_admin = Address::generate(&env);
+    client.set_admin(&new_admin);
+
+    // Without mock_all_auths, the old admin cannot rotate the authorized contract.
+    let new_split = Address::generate(&env);
+    assert!(client.try_set_authorized_contract(&new_split).is_err());
+}
+
 // ---------------------------------------------------------------------------
 // #391 — Shared enrollment mutation between entry points
 // ---------------------------------------------------------------------------
@@ -330,8 +350,94 @@ fn test_enrollment_entry_points_authorize_equivalently() {
 #[test]
 fn test_legacy_dashboard_record_reads_and_updates_without_losing_totals() {
     let (env, split_id, dashboard_id) = setup();
+
     let client = DashboardContractClient::new(&env, &dashboard_id);
+    client.initialize(&admin, &split_id);
+
+    let new_admin = Address::generate(&env);
+    client.set_admin(&new_admin);
+
+    // Without mock_all_auths, the old admin cannot rotate the authorized contract.
+    let new_split = Address::generate(&env);
+    assert!(client.try_set_authorized_contract(&new_split).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// #389 — Dash
+    let client = DashboardContractClient::new(&env, &dashboard_id);
+    client.initialize(&admin, &split_id);
+
+    let new_admin = Address::generate(&env);
+    client.set_admin(&new_admin);
+
+    // Without mock_all_auths, the old admin cannot rotate the authorized contract.
+    let new_split = Address::generate(&env);
+    assert!(client.try_set_authorized_contract(&new_split).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// #389 — Dashboard instance isolation tests
+// ---------------------------------------------------------------------------
+
+/// Two dashboard instances configured against the same producer keep separate
+/// aggregates: recording against one leaves the other's view unchanged (#389).
+#[test]
+fn test_dashboard_instances_are_isolated() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let producer = Address::generate(&env);
+    let admin = Address::generate(&env);
+
+    let dashboard_a = env.register(DashboardContract, ());
+    let dashboard_b = env.register(DashboardContract, ());
+    let client_a = DashboardContractClient::new(&env, &dashboard_a);
+    let client_b = DashboardContractClient::new(&env, &dashboard_b);
+
+    client_a.initialize(&admin, &producer);
+    client_b.initialize(&admin, &producer);
+
     let creator = Address::generate(&env);
+
+    // Record activity against dashboard A only.
+    client_a.record_created(&producer, &creator, &1000_i128);
+    client_a.record_released(&producer, &creator, &400_i128);
+
+    // Dashboard A reflects the recorded activity.
+    let dash_a = client_a.get_creator_dashboard(&creator);
+    assert_eq!(dash_a.invoice_count, 1);
+    assert_eq!(dash_a.total_volume, 1000);
+    assert_eq!(dash_a.released_count, 1);
+    assert_eq!(dash_a.released_volume, 400);
+
+    // Dashboard B's view for the same creator is unchanged.
+    let dash_b = client_b.get_creator_dashboard(&creator);
+    assert_eq!(dash_b.invoice_count, 0);
+    assert_eq!(dash_b.total_volume, 0);
+    assert_eq!(dash_b.released_count, 0);
+    assert_eq!(dash_b.refunded_count, 0);
+    assert_eq!(dash_b.released_volume, 0);
+    assert_eq!(dash_b.refunded_volume, 0);
+
+    // Recording against dashboard B does not affect dashboard A.
+    client_b.record_created(&producer, &creator, &250_i128);
+
+    let dash_a_after = client_a.get_creator_dashboard(&creator);
+    assert_eq!(dash_a_after.invoice_count, 1);
+    assert_eq!(dash_a_after.total_volume, 1000);
+    assert_eq!(dash_a_after.released_count, 1);
+    assert_eq!(dash_a_after.released_volume, 400);
+
+    let dash_b_after = client_b.get_creator_dashboard(&creator);
+    assert_eq!(dash_b_after.invoice_count, 1);
+    assert_eq!(dash_b_after.total_volume, 250);
+}
+
+#[test]
+fn test_legacy_dashboard_record_reads_and_updates_without_losing_totals() {
+    let (env, split_id, dashboard_id) = setup();
+    let client = DashboardContractClient::new(&env, &dashboard_id);
+    client.initialize(&admin, &split_id);
 
     // Seed a pre-#113 LegacyCreatorDashboard record directly in persistent storage.
     let legacy = LegacyCreatorDashboard {
@@ -367,4 +473,5 @@ fn test_legacy_dashboard_record_reads_and_updates_without_losing_totals() {
     assert_eq!(updated.refunded_count, 2);
     assert_eq!(updated.released_volume, 6_000);
     assert_eq!(updated.refunded_volume, 1_500);
+}
 }

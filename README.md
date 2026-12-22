@@ -283,6 +283,9 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full contribution guide.
 <!-- handsoff-issue-268 -->
 - #268: Apply audit retention limits when appending invoice entries
 
+<!-- handsoff-issue-393 -->
+- #393: Keep the ratio denominator at its declared width during validation
+
 <!-- handsoff-issue-447 -->
 - #447: Preserve submitted appeals when an escrow blacklist request is repeated
 
