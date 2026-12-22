@@ -204,6 +204,10 @@ impl DashboardContract {
             !env.storage().instance().has(&admin_key()),
             "already initialized"
         );
+        assert!(
+            split_contract.is_contract(),
+            "split contract must be a contract address"
+        );
         env.storage().instance().set(&admin_key(), &admin);
         env.storage()
             .instance()
@@ -344,7 +348,6 @@ impl DashboardContract {
         dashboard.released_volume = dashboard
             .released_volume
      
-
         if let Some(asset) = asset {
             if is_asset_aggregate_enabled(&env, &creator) {
                 let akey = asset_aggregate_key(&creator, &asset);
