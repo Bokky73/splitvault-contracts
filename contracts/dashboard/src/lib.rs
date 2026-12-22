@@ -421,12 +421,20 @@ impl DashboardContract {
             .get(&creator_dashboard_key(&creator))
             .unwrap_or_default()
     }
-
     /// Read the aggregated dashboard for `creator`, transparently upgrading
     /// pre-#113 legacy records with `refunded_volume = 0`.
     pub fn get_creator_dashboard(env: Env, creator: Address) -> CreatorDashboard {
         load_creator_dashboard(&env, &creator)
     }
+
+    /// Read the legacy creator dashboard aggregate.
+    pub fn get_dashboard(env: Env, creator: Address) -> CreatorDashboard {
+        env.storage()
+            .persistent()
+            .get(&creator_dashboard_key(&creator))
+            .unwrap_or_default()
+    }
+
 }
 
 #[cfg(test)]

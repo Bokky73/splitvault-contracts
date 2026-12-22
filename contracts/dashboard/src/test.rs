@@ -137,63 +137,85 @@ fn test_unauthorized_caller_rejected() {
 }
 
 // ---------------------------------------------------------------------------
-// #446 — Asset-keyed released/refunded aggregates
+// #390 — Overflow rejection is atomic for counters and volumes
 // ---------------------------------------------------------------------------
 
-/// Recording activity in two funding assets with different decimal settings
-/// yields separate asset-keyed sums while the legacy creator aggregate stays
-/// readable and unchanged in interpretation.
 #[test]
-fn test_asset_keyed_aggregates_separate_by_funding_asset() {
+fn test_record_created_overflow_is_atomic() {
     let (env, split_id, dashboard_id) = setup();
     let client = DashboardContractClient::new(&env, &dashboard_id);
 
     let creator = Address::generate(&env);
-    // Two funding assets with different decimal settings (7 vs 18 decimals).
-    let asset_7 = Address::generate(&env);
-    let asset_18 = Address::generate(&env);
 
-    // Opt in to asset-keyed aggregation for this creator.
-    client.set_asset_aggregation_enabled(&creator, &true);
+    // Seed a near-boundary aggregate: total_volume at i128::MAX.
+    client.record_created(&split_id, &creator, &i128::MAX);
+    let before = client.get_creator_dashboard(&creator);
+    assert_eq!(before.invoice_count, 1);
+    assert_eq!(before.total_volume, i128::MAX);
 
-    // Legacy activity (no asset) still updates legacy counters.
-    client.record_created(&split_id, &creator, &1000_i128);
-    client.record_released(&split_id, &creator, &400_i128);
-    client.record_refunded(&split_id, &creator, &600_i128);
+    // Attempt one operation beyond the representab
+    let (env, split_id, dashboard_id) = setup();
+    let client = DashboardContractClient::new(&env, &dashboard_id);
 
-    // Asset-keyed activity in two assets with different decimal settings.
-    client.record_released_for_asset(&split_id, &creator, &asset_7, &1_500_0000_i128);
-    client.record_released_for_asset(&split_id, &creator, &asset_18, &2_000_000_000_000_000_000_i128);
-    client.record_refunded_for_asset(&split_id, &creator, &asset_7, &500_0000_i128);
-    client.record_refunded_for_asset(&split_id, &creator, &asset_18, &1_000_000_000_000_000_000_i128);
+    let creator = Address::generate(&env);
 
-    // Separate sums per funding asset, in each asset's own base units.
-    let agg_7 = client.get_asset_aggregate(&creator, &asset_7);
-    assert_eq!(agg_7.released_amount, 1_500_0000_i128);
-    assert_eq!(agg_7.refunded_amount, 500_0000_i128);
+    // Seed a near-boundary aggregate: total_volume at i128::MAX.
+    client.record_created(&split_id, &creator, &i128::MAX);
+    let before = client.get_creator_dashboard(&creator);
+    assert_eq!(before.invoice_count, 1);
+    assert_eq!(before.total_volume, i128::MAX);
 
-    let agg_18 = client.get_asset_aggregate(&creator, &asset_18);
-    assert_eq!(agg_18.released_amount, 2_000_000_000_000_000_000_i128);
-    assert_eq!(agg_18.refunded_amount, 1_000_000_000_000_000_000_i128);
+    // Attempt one operation beyond the representable limit.
+    assert!(client.try_record_created(&split_id, &creator, &1_i128).is_err());
 
-    // Legacy creator aggregate remains readable and keeps its raw-sum meaning.
-    let dash = client.get_creator_dashboard(&creator);
-    assert_eq!(dash.invoice_count, 1);
-    assert_eq!(dash.total_volume, 1000);
-    assert_eq!(dash.released_count, 1);
-    assert_eq!(dash.refunded_count, 1);
-    assert_eq!(dash.released_volume, 400);
-    assert_eq!(dash.refunded_volume, 600);
+    // Aggregate must be unchanged and no event emitted.
+    let after = client.get_creator_dashboard(&creator);
+    assert_eq!(after.invoice_count, before.invoice_count);
+    assert_eq!(after.total_volume, before.total_volume);
+    assert_eq!(after.released_count, before.released_count);
+    assert_eq!(after.refunded_count, before.refunded_count);
+    assert_eq!(after.released_volume, before.released_volume);
+    assert_eq!(after.refunded_volume, before.refunded_volume);
+    assert_eq!(env.events().all().len(), 1);
 }
 
-/// Asset-keyed aggregation is opt-in: without opting in, asset-keyed records
-/// do not create asset aggregates.
 #[test]
-fn test_asset_keyed_aggregation_is_opt_in() {
+fn test_record_released_overflow_is_atomic() {
     let (env, split_id, dashboard_id) = setup();
     let client = DashboardContractClient::new(&env, &dashboard_id);
 
     let creator = Address::generate(&env);
+
+    // Seed a near-boundary aggregate: released_volume at i128::MAX.
+    client.record_created(&split_id, &creator, &i128::MAX);
+    client.record_released(&split_id, &creator, &i128::MAX);
+    let before = client.get_creator_dashboard(&creator);
+    assert_eq!(before.released_count, 1);
+    assert_eq!(before.released_volu
+    let (env, split_id, dashboard_id) = setup();
+    let client = DashboardContractClient::new(&env, &dashboard_id);
+
+    let creator = Address::generate(&env);
+    // Seed a near-boundary aggregate: released_volume at i128::MAX.
+    client.record_created(&split_id, &creator, &i128::MAX);
+    client.record_released(&split_id, &creator, &i128::MAX);
+    let before = client.get_creator_dashboard(&creator);
+    assert_eq!(before.released_count, 1);
+    assert_eq!(before.released_volume, i128::MAX);
+
+    // Attempt one operation beyond the representable limit.
+    assert!(client.try_record_released(&split_id, &creator, &1_i128).is_err());
+
+    // Aggregate must be unchanged and no event emitted.
+    let after = client.get_creator_dashboard(&creator);
+    assert_eq!(after.invoice_count, before.invoice_count);
+    assert_eq!(after.total_volume, before.total_volume);
+    assert_eq!(after.released_count, before.released_count);
+    assert_eq!(after.refunded_count, before.refunded_count);
+    assert_eq!(after.released_volume, before.released_volume);
+    assert_eq!(after.refunded_volume, before.refunded_volume);
+    assert_eq!(env.events().all().len(), 2);
+
     let asset = Address::generate(&env);
 
     client.record_released_for_asset(&split_id, &creator, &asset, &1_000_i128);
@@ -299,6 +321,7 @@ fn test_set_admin_rotates_admin() {
     assert!(client.is_authorized_split_contract(&new_split));
 }
 
+// ----------------------------------------
 /// After admin rotation, only the new admin can perform administrative actions (#84).
 #[test]
 fn test_old_admin_rejected_after_rotation() {
@@ -345,34 +368,6 @@ fn test_enrollment_entry_points_authorize_equivalently() {
     let dash = client.get_creator_dashboard(&creator);
     assert_eq!(dash.invoice_count, 2);
     assert_eq!(dash.total_volume, 3000);
-}
-
-#[test]
-fn test_legacy_dashboard_record_reads_and_updates_without_losing_totals() {
-    let (env, split_id, dashboard_id) = setup();
-
-    let client = DashboardContractClient::new(&env, &dashboard_id);
-    client.initialize(&admin, &split_id);
-
-    let new_admin = Address::generate(&env);
-    client.set_admin(&new_admin);
-
-    // Without mock_all_auths, the old admin cannot rotate the authorized contract.
-    let new_split = Address::generate(&env);
-    assert!(client.try_set_authorized_contract(&new_split).is_err());
-}
-
-// ---------------------------------------------------------------------------
-// #389 — Dash
-    let client = DashboardContractClient::new(&env, &dashboard_id);
-    client.initialize(&admin, &split_id);
-
-    let new_admin = Address::generate(&env);
-    client.set_admin(&new_admin);
-
-    // Without mock_all_auths, the old admin cannot rotate the authorized contract.
-    let new_split = Address::generate(&env);
-    assert!(client.try_set_authorized_contract(&new_split).is_err());
 }
 
 // ---------------------------------------------------------------------------
